@@ -1,0 +1,74 @@
+networks:
+#Rede isolada do Banckend
+  n8n_backend:
+    driver: bridge
+
+
+services:
+
+  postgres: #Banco de dados.
+    image: postgres:16-alpine
+    container_name: n8n_postgres
+    restart: always
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - n8n_backend
+    #Sue o banco saúdavel ele responde antes do n8n tentar conectar
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n_core
+    restart: always
+    networks:
+      - n8n_backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    #Pratica de segurança, a porta esta vinculada APENAS ao localhost (127.0.0.1).
+    #Ninguem na internet consegue bater no IP do servidor, a não ser exclusivamente atraves do Cloudflare Tunnel.
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=${POSTGRES_DB}
+      - DB_POSTGRESDB_USER=${POSTGRES_USER}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      # Autenticação básica obrigatoria
+      - N8N_BASIC_AUTH_ACTIVE=${N8N_BASIC_AUTH_ACTIVE}
+      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD}
+      #Otimiozação de execução para não travar o container em fluxos grandes.
+      - EXECUTIONS_PROCESS=main
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=14 #apaga dados de execuçoes antigas apos 14 dias.
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+  cloudflare_tunnel:
+      image: cloudflare/cloudflared:latest
+      container_name: n8n_tunnel
+      restart: always
+      networks:
+        - n8n_backend
+      depends_on:
+        - n8n
+      environment:
+        - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+      command: tunnel --no-autoupdate run
+
+volumes:
+  postgres_data:
+  n8n_data:
